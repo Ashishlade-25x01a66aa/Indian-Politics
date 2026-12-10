@@ -1,0 +1,70 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    color-scheme: dark;
+  }
+
+  body {
+    @apply bg-navy-950 text-slate-100 font-sans;
+  }
+
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  ::-webkit-scrollbar-track {
+    @apply bg-navy-950;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    @apply bg-navy-700 rounded-full hover:bg-navy-600;
+  }
+}
+
+.leaflet-container {
+  background: #070b14 !important;
+  font-family: 'Inter', system-ui, sans-serif !important;
+}
+
+.leaflet-popup-content-wrapper,
+.leaflet-popup-tip {
+  background: #111b30 !important;
+  color: #f1f5f9 !important;
+  border: 1px solid rgba(250, 204, 21, 0.25);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.55) !important;
+}
+
+.glass-panel {
+  @apply bg-navy-900/85 backdrop-blur-md border border-slate-700/60 shadow-xl transition-colors duration-200;
+}
+
+.game-card-hover {
+  @apply transition-all duration-200 hover:-translate-y-0.5 hover:border-saffron-500/50 hover:shadow-saffron-500/10;
+}
+
+.gold-gradient-text {
+  @apply bg-gradient-to-r from-saffron-400 via-gold-300 to-saffron-500 bg-clip-text text-transparent;
+}
+
+@keyframes ticker-scroll {
+  0% {
+    transform: translateX(0%);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+
+.animate-ticker {
+  display: flex;
+  width: max-content;
+  animation: ticker-scroll 34s linear infinite;
+}
+
+.animate-ticker:hover {
+  animation-play-state: paused;
+}
