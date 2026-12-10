@@ -3,6 +3,7 @@ import { motion } from 'framer-motion';
 import { Area, AreaChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import {
   Award,
+  BellRing,
   Building2,
   Calendar,
   Coins,
@@ -15,8 +16,9 @@ import {
   Users,
   Vote,
 } from 'lucide-react';
-import { GameState, NavSection } from '../types/game';
+import { ElectionNotification, GameState, NavSection } from '../types/game';
 import { formatTurnDate } from '../lib/supabase';
+import { computeActiveElectionNotifications } from '../engine/gameEngine';
 import { PartyEmblem, PartyFlag } from './PartyBadge';
 import { CharacterAvatar } from './CharacterAvatar';
 import { AnimatedNumber, RadialGauge } from './GameVisuals';
@@ -25,6 +27,7 @@ import { getPartyBannerStyle } from '../data/partyThemes';
 interface DashboardViewProps {
   gameState: GameState;
   onNavigate: (section: NavSection) => void;
+  onOpenNotifiedElection: (notif: ElectionNotification) => void;
   onAdvanceTurn: () => void;
   onResolveEvent: (eventId: string, choiceId: string) => void;
 }
@@ -32,12 +35,16 @@ interface DashboardViewProps {
 export const DashboardView: React.FC<DashboardViewProps> = ({
   gameState,
   onNavigate,
+  onOpenNotifiedElection,
   onAdvanceTurn,
   onResolveEvent,
 }) => {
   const homeState = gameState.states[gameState.player.startingStateId];
   const cmState = gameState.player.isCMOfStateId ? gameState.states[gameState.player.isCMOfStateId] : null;
   const unresolvedEvents = gameState.pendingEvents.filter((e) => !e.resolved);
+  const activeNotifications =
+    gameState.electionNotifications ??
+    computeActiveElectionNotifications(gameState.turn, gameState.states, gameState.nextLokSabhaTurn);
 
   const upcomingStates = Object.values(gameState.states)
     .filter((s) => s.assemblySeats > 0)
@@ -214,6 +221,63 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Official Election Commission Notifications (2-Month Pre-Poll Window) */}
+      {activeNotifications.length > 0 && (
+        <motion.div
+          initial={{ opacity: 0, y: 8 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="glass-panel rounded-2xl p-5 border-emerald-500/45 bg-gradient-to-r from-emerald-500/10 via-navy-900/90 to-saffron-500/10 space-y-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <BellRing className="w-5 h-5 text-emerald-400 animate-bounce" />
+              <div>
+                <h3 className="font-display text-base font-bold text-emerald-300">
+                  Official Election Commission Notification ({activeNotifications.length} Active)
+                </h3>
+                <p className="text-[11px] text-slate-300">
+                  Elections are scheduled by the system every 5 years (60 months) and announced 2 months prior to polling.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="grid md:grid-cols-2 gap-3">
+            {activeNotifications.map((notif) => {
+              const monthsLeft = Math.max(0, notif.pollingTurn - gameState.turn);
+              return (
+                <motion.div
+                  key={notif.id}
+                  whileHover={{ y: -2 }}
+                  className="p-4 rounded-xl bg-navy-950/85 border border-emerald-500/35 flex items-center justify-between gap-3 game-card-hover"
+                >
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-bold text-[10px] uppercase">
+                        {monthsLeft === 0 ? 'POLLING THIS MONTH' : `${monthsLeft} MONTH${monthsLeft > 1 ? 'S' : ''} TO POLLS`}
+                      </span>
+                      <span className="text-[10px] text-slate-400">
+                        Polling: <strong className="text-gold-300">{formatTurnDate(notif.pollingTurn)}</strong>
+                      </span>
+                    </div>
+                    <h4 className="font-bold text-sm text-slate-100 mt-1">{notif.title}</h4>
+                    <p className="text-[11px] text-slate-400">
+                      {notif.seats} Seats • Majority: {notif.majorityMark} • Notified on {formatTurnDate(notif.announcedTurn)}
+                    </p>
+                  </div>
+                  <button
+                    onClick={() => onOpenNotifiedElection(notif)}
+                    className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-emerald-500 to-green-600 hover:from-emerald-400 hover:to-green-500 text-white font-bold text-xs shrink-0 shadow"
+                  >
+                    Contest →
+                  </button>
+                </motion.div>
+              );
+            })}
+          </div>
+        </motion.div>
+      )}
 
       {/* Pending Events Alert */}
       {unresolvedEvents.length > 0 && (

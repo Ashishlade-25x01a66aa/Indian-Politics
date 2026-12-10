@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from 'framer-motion';
 import {
   Award,
   BarChart3,
+  BellRing,
   Building2,
   Coins,
   Flag,
@@ -19,9 +20,10 @@ import {
   Vote,
   X,
 } from 'lucide-react';
-import { FlagPattern, GameSettings, GameState, LocalIssue, NavSection } from './types/game';
+import { ElectionNotification, FlagPattern, GameSettings, GameState, LocalIssue, NavSection } from './types/game';
 import {
   advanceMonthTurn,
+  computeActiveElectionNotifications,
   createNewGameState,
   NewGameConfig,
   syncCareerMilestones,
@@ -95,10 +97,25 @@ export function App() {
   };
 
   const handleLoadOrContinue = (loaded: GameState) => {
-    setGameState(loaded);
-    setSelectedMapStateId(loaded.player.startingStateId);
+    const withNotifs: GameState = {
+      ...loaded,
+      electionNotifications:
+        loaded.electionNotifications ??
+        computeActiveElectionNotifications(loaded.turn, loaded.states, loaded.nextLokSabhaTurn),
+    };
+    setGameState(withNotifs);
+    setSelectedMapStateId(withNotifs.player.startingStateId);
     setActiveNav('dashboard');
     setScreen('game');
+  };
+
+  const handleOpenNotifiedElection = (notif: ElectionNotification) => {
+    if (notif.electionType === 'MLA' && notif.stateId) {
+      setSelectedMapStateId(notif.stateId);
+      setActiveNav('state-elections');
+    } else {
+      setActiveNav('lok-sabha');
+    }
   };
 
   const handleOpenStateOffice = (stateId: string) => {
@@ -371,17 +388,30 @@ export function App() {
             >
               <Menu className="w-4 h-4" />
             </button>
-            <div className="text-xs">
-              <span className="text-slate-400">Date: </span>
-              <strong className="text-gold-300">{formatTurnDate(gameState.turn)}</strong>
-              <span className="mx-2 text-slate-600">|</span>
-              <span className="text-slate-400">Funds: </span>
-              <strong className="text-saffron-400">₹{gameState.party.funds.toFixed(1)}L</strong>
+            <div className="text-xs flex flex-wrap items-center gap-2">
+              <span>
+                <span className="text-slate-400">Date: </span>
+                <strong className="text-gold-300">{formatTurnDate(gameState.turn)}</strong>
+              </span>
+              <span className="text-slate-600">|</span>
+              <span>
+                <span className="text-slate-400">Funds: </span>
+                <strong className="text-saffron-400">₹{gameState.party.funds.toFixed(1)}L</strong>
+              </span>
               <span className="hidden sm:inline">
-                <span className="mx-2 text-slate-600">|</span>
+                <span className="mx-1 text-slate-600">|</span>
                 <span className="text-slate-400">Nat. Pop: </span>
                 <strong className="text-emerald-400">{gameState.party.nationalPopularity}%</strong>
               </span>
+              {(gameState.electionNotifications?.length ?? 0) > 0 && (
+                <button
+                  onClick={() => handleOpenNotifiedElection(gameState.electionNotifications[0])}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 font-semibold text-[11px] hover:bg-emerald-500/30 transition"
+                >
+                  <BellRing className="w-3 h-3 animate-pulse" />
+                  {gameState.electionNotifications.length} EC Poll Alert
+                </button>
+              )}
             </div>
           </div>
 
@@ -439,6 +469,7 @@ export function App() {
             <DashboardView
               gameState={gameState}
               onNavigate={setActiveNav}
+              onOpenNotifiedElection={handleOpenNotifiedElection}
               onAdvanceTurn={handleAdvanceTurn}
               onResolveEvent={handleResolveEvent}
             />

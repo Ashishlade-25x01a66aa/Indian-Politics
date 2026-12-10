@@ -401,6 +401,17 @@ export interface TurnSnapshot {
   gdpGrowth: number;
 }
 
+export interface ElectionNotification {
+  id: string;
+  electionType: 'MLA' | 'MP';
+  stateId?: string;
+  title: string;
+  announcedTurn: number;
+  pollingTurn: number;
+  seats: number;
+  majorityMark: number;
+}
+
 export interface GameSettings {
   autoSave: boolean;
   showSimulatedLabels: boolean;
@@ -425,6 +436,7 @@ export interface GameState {
   mpConstituencies: Constituency[]; // all 543
   activeCampaign: ActiveCampaign | null;
   pendingHungResult: ElectionResultSummary | null;
+  electionNotifications: ElectionNotification[];
   stateGovernments: Record<string, StateGovernment>;
   centralGovernment: CentralGovernment;
   electionHistory: ElectionResultSummary[];

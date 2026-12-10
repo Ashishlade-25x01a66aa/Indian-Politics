@@ -6,6 +6,7 @@ import {
   Constituency,
   ConstituencyElectionResult,
   Difficulty,
+  ElectionNotification,
   ElectionResultSummary,
   FlagPattern,
   GameState,
@@ -61,6 +62,62 @@ const IDEOLOGY_ISSUE_AFFINITY: Record<PartyIdeology, LocalIssue[]> = {
   'Environmental protection': ['Environment & Pollution', 'Healthcare & Hospitals', 'Electricity & Water'],
   'Mixed ideology': ['Employment & Youth', 'Education & Schools', 'Healthcare & Hospitals'],
 };
+
+export const ELECTION_NOTIFICATION_MONTHS = 2;
+export const ELECTION_CYCLE_MONTHS = 60; // 5 years
+
+export function computeActiveElectionNotifications(
+  turn: number,
+  states: Record<string, StateData>,
+  nextLokSabhaTurn: number
+): ElectionNotification[] {
+  const list: ElectionNotification[] = [];
+
+  Object.values(states).forEach((s) => {
+    if (s.assemblySeats <= 0) return;
+    const monthsLeft = s.nextAssemblyElectionTurn - turn;
+    if (monthsLeft <= ELECTION_NOTIFICATION_MONTHS && monthsLeft >= 0) {
+      list.push({
+        id: `notif-MLA-${s.id}-${s.nextAssemblyElectionTurn}`,
+        electionType: 'MLA',
+        stateId: s.id,
+        title: `${s.name} Assembly Elections`,
+        announcedTurn: Math.max(1, s.nextAssemblyElectionTurn - ELECTION_NOTIFICATION_MONTHS),
+        pollingTurn: s.nextAssemblyElectionTurn,
+        seats: s.assemblySeats,
+        majorityMark: Math.floor(s.assemblySeats / 2) + 1,
+      });
+    }
+  });
+
+  const lsMonthsLeft = nextLokSabhaTurn - turn;
+  if (lsMonthsLeft <= ELECTION_NOTIFICATION_MONTHS && lsMonthsLeft >= 0) {
+    list.push({
+      id: `notif-MP-NAT-${nextLokSabhaTurn}`,
+      electionType: 'MP',
+      title: 'Lok Sabha General Elections (543 Seats)',
+      announcedTurn: Math.max(1, nextLokSabhaTurn - ELECTION_NOTIFICATION_MONTHS),
+      pollingTurn: nextLokSabhaTurn,
+      seats: 543,
+      majorityMark: 272,
+    });
+  }
+
+  return list.sort((a, b) => a.pollingTurn - b.pollingTurn);
+}
+
+export function isElectionNotified(
+  state: GameState,
+  electionType: 'MLA' | 'MP',
+  stateId?: string
+): boolean {
+  const notifications =
+    state.electionNotifications ??
+    computeActiveElectionNotifications(state.turn, state.states, state.nextLokSabhaTurn);
+  return notifications.some(
+    (n) => n.electionType === electionType && (electionType === 'MP' || n.stateId === stateId)
+  );
+}
 
 export function getDifficultyModifiers(difficulty: Difficulty) {
   switch (difficulty) {
@@ -287,6 +344,21 @@ export function createNewGameState(config: NewGameConfig): GameState {
     },
   ];
 
+  const initialNotifications = computeActiveElectionNotifications(1, states, 26);
+
+  initialNotifications.forEach((n) => {
+    initialNews.unshift({
+      id: `news-init-ec-${n.id}`,
+      turn: 1,
+      dateLabel: formatTurnDate(1),
+      headline: `OFFICIAL EC NOTIFICATION: ${n.title} — Polling in ${n.pollingTurn - 1} Months (${formatTurnDate(n.pollingTurn)})`,
+      summary: `Election Commission has issued the 2-month statutory election schedule for ${n.seats} seats. Parties may now nominate candidates and campaign.`,
+      category: 'Election',
+      impact: 'neutral',
+      stateId: n.stateId,
+    });
+  });
+
   return {
     id: crypto.randomUUID(),
     slotName: config.slotName || `${config.partyAbbreviation} — ${config.characterName}`,
@@ -332,6 +404,7 @@ export function createNewGameState(config: NewGameConfig): GameState {
     mpConstituencies,
     activeCampaign: null,
     pendingHungResult: null,
+    electionNotifications: initialNotifications,
     stateGovernments,
     centralGovernment: {
       rulingPartyId: 'ai-bjp-sim',
@@ -725,7 +798,7 @@ export function applyElectionOutcome(
           rulingPartyId: rulingLead,
           oppositionLeaderPartyId: oppLeader,
           incumbencyMonths: 0,
-          nextAssemblyElectionTurn: next.turn + 60,
+          nextAssemblyElectionTurn: next.turn + ELECTION_CYCLE_MONTHS,
           lastElectionSummary: result,
           playerPopularity: Math.min(95, Math.max(5, Number((st.playerPopularity + (formPlayerGov ? 4.5 : 1.5)).toFixed(1)))),
         },
@@ -772,7 +845,7 @@ export function applyElectionOutcome(
 
     next = {
       ...next,
-      nextLokSabhaTurn: next.turn + 60,
+      nextLokSabhaTurn: next.turn + ELECTION_CYCLE_MONTHS,
       mpConstituencies: updatedMpConst,
       centralGovernment: {
         ...next.centralGovernment,
@@ -811,6 +884,7 @@ export function applyElectionOutcome(
     ...next,
     activeCampaign: null,
     pendingHungResult: null,
+    electionNotifications: computeActiveElectionNotifications(next.turn, next.states, next.nextLokSabhaTurn),
     electionHistory: [result, ...next.electionHistory],
     news: [
       {
@@ -831,21 +905,82 @@ export function applyElectionOutcome(
 }
 
 export function advanceMonthTurn(state: GameState): GameState {
-  const nextTurn = state.turn + 1;
+  // Auto-resolve any scheduled election whose polling turn has arrived/passed without manual voting
+  let workingState = state;
+  const dueStates = Object.values(workingState.states).filter(
+    (s) => s.assemblySeats > 0 && s.nextAssemblyElectionTurn <= workingState.turn
+  );
+
+  dueStates.forEach((s) => {
+    const matchingCampaign =
+      workingState.activeCampaign?.electionType === 'MLA' && workingState.activeCampaign.stateId === s.id
+        ? workingState.activeCampaign
+        : {
+            id: `auto-camp-${s.id}-${workingState.turn}`,
+            electionType: 'MLA' as const,
+            stateId: s.id,
+            startedTurn: workingState.turn,
+            electionTurn: s.nextAssemblyElectionTurn,
+            manifestoIssues: workingState.party.manifestoPromises,
+            promises: [],
+            ralliesHeld: 0,
+            publicMeetingsHeld: 0,
+            totalBudgetSpentLakhs: 0,
+            constituencyAssignments: {},
+            constituencyBudgets: {},
+            isCompleted: true,
+          };
+    const res = simulateElection(workingState, matchingCampaign);
+    const leadParty = res.winningPartyId;
+    const playerGov = !res.isHung && leadParty === 'player-party';
+    const govCoalition = res.isHung
+      ? [leadParty, workingState.aiParties.find((ai) => ai.id !== leadParty)?.id ?? leadParty]
+      : [leadParty];
+    workingState = applyElectionOutcome(workingState, res, govCoalition, playerGov);
+  });
+
+  if (workingState.nextLokSabhaTurn <= workingState.turn) {
+    const matchingLS =
+      workingState.activeCampaign?.electionType === 'MP'
+        ? workingState.activeCampaign
+        : {
+            id: `auto-camp-LS-${workingState.turn}`,
+            electionType: 'MP' as const,
+            startedTurn: workingState.turn,
+            electionTurn: workingState.nextLokSabhaTurn,
+            manifestoIssues: workingState.party.manifestoPromises,
+            promises: [],
+            ralliesHeld: 0,
+            publicMeetingsHeld: 0,
+            totalBudgetSpentLakhs: 0,
+            constituencyAssignments: {},
+            constituencyBudgets: {},
+            isCompleted: true,
+          };
+    const res = simulateElection(workingState, matchingLS);
+    const leadParty = res.winningPartyId;
+    const playerGov = !res.isHung && leadParty === 'player-party';
+    const govCoalition = res.isHung
+      ? [leadParty, workingState.aiParties.find((ai) => ai.id !== leadParty)?.id ?? leadParty]
+      : [leadParty];
+    workingState = applyElectionOutcome(workingState, res, govCoalition, playerGov);
+  }
+
+  const nextTurn = workingState.turn + 1;
   const dateLabel = formatTurnDate(nextTurn);
 
   // 1. Party funds update: donations + member salaries
-  const totalSalaries = state.partyMembers.reduce((sum, m) => sum + m.monthlySalary, 0);
-  const popDonationBoost = state.party.nationalPopularity * 0.85 + state.party.stateOffices.length * 2.5;
-  const monthlyIncome = Number((state.party.monthlyDonationIncome + popDonationBoost).toFixed(1));
-  const netFunds = Number(Math.max(0, state.party.funds + monthlyIncome - totalSalaries).toFixed(1));
+  const totalSalaries = workingState.partyMembers.reduce((sum, m) => sum + m.monthlySalary, 0);
+  const popDonationBoost = workingState.party.nationalPopularity * 0.85 + workingState.party.stateOffices.length * 2.5;
+  const monthlyIncome = Number((workingState.party.monthlyDonationIncome + popDonationBoost).toFixed(1));
+  const netFunds = Number(Math.max(0, workingState.party.funds + monthlyIncome - totalSalaries).toFixed(1));
 
   // 2. Update states, incumbency, policies & AI popularity dynamics
   const updatedStates: Record<string, StateData> = {};
   const newNews: NewsItem[] = [];
 
-  Object.values(state.states).forEach((s) => {
-    const gov = state.stateGovernments[s.id];
+  Object.values(workingState.states).forEach((s) => {
+    const gov = workingState.stateGovernments[s.id];
     let satisfactionDelta = 0;
     let economyDelta = 0;
     let popDelta = 0;
@@ -859,7 +994,7 @@ export function advanceMonthTurn(state: GameState): GameState {
     } else {
       // slight natural anti-incumbency against AI ruling party
       satisfactionDelta += (s.stats.economy > 70 ? 0.1 : -0.15);
-      if (state.party.stateOffices.includes(s.id)) {
+      if (workingState.party.stateOffices.includes(s.id)) {
         popDelta += 0.25; // grassroots presence pays off monthly
       }
     }
@@ -892,7 +1027,7 @@ export function advanceMonthTurn(state: GameState): GameState {
   });
 
   // 3. AI Opposition Party activity simulation
-  const updatedAiParties = state.aiParties.map((ai, idx) => {
+  const updatedAiParties = workingState.aiParties.map((ai, idx) => {
     const wave = Math.sin(nextTurn * 0.8 + idx * 1.7) * 0.65;
     const updatedStatePop: Record<string, number> = { ...ai.statePopularity };
     Object.keys(updatedStatePop).forEach((sid) => {
@@ -907,11 +1042,11 @@ export function advanceMonthTurn(state: GameState): GameState {
   });
 
   // 4. Central government updates
-  const natPolicyUpkeep = state.centralGovernment.activePolicies.reduce((sum, pid) => {
+  const natPolicyUpkeep = workingState.centralGovernment.activePolicies.reduce((sum, pid) => {
     const p = NATIONAL_POLICIES.find((x) => x.id === pid);
     return sum + (p?.monthlyUpkeepCrores ?? 0);
   }, 0);
-  const newUnionBudget = Math.max(10000, state.centralGovernment.unionBudgetCrores + 3200 - natPolicyUpkeep);
+  const newUnionBudget = Math.max(10000, workingState.centralGovernment.unionBudgetCrores + 3200 - natPolicyUpkeep);
 
   // 5. Generate dynamic AI news & occasional events
   const activeAI = updatedAiParties[nextTurn % updatedAiParties.length];
@@ -920,7 +1055,7 @@ export function advanceMonthTurn(state: GameState): GameState {
       id: `news-ai-${nextTurn}`,
       turn: nextTurn,
       dateLabel,
-      headline: state.player.isCMOfStateId || state.player.isPM
+      headline: workingState.player.isCMOfStateId || workingState.player.isPM
         ? `${activeAI.name} (${activeAI.abbreviation}) Launches Sharp Critique of Government Spending`
         : `${activeAI.name} (${activeAI.abbreviation}) Steps Up ${activeAI.strategy} Campaign Ahead of Polls`,
       summary: `${activeAI.president} addressed party workers today, targeting key voter blocs in ${activeAI.strongholdStates.join(', ')}.`,
@@ -929,16 +1064,22 @@ export function advanceMonthTurn(state: GameState): GameState {
     });
   }
 
-  // Election upcoming alerts
+  // System Election Notifications (2 months prior to polling)
+  const activeNotifications = computeActiveElectionNotifications(
+    nextTurn,
+    updatedStates,
+    workingState.nextLokSabhaTurn
+  );
+
   Object.values(updatedStates).forEach((s) => {
     const monthsLeft = s.nextAssemblyElectionTurn - nextTurn;
-    if (monthsLeft === 2) {
+    if (monthsLeft === ELECTION_NOTIFICATION_MONTHS) {
       newNews.push({
         id: `news-alert-${nextTurn}-${s.id}`,
         turn: nextTurn,
         dateLabel,
-        headline: `Election Alert: ${s.name} Assembly Polls Only 2 Months Away!`,
-        summary: `Political parties are finalizing candidate lists across ${s.assemblySeats} constituencies in ${s.name}.`,
+        headline: `OFFICIAL EC NOTIFICATION: ${s.name} Assembly Polls Announced (Polling in 2 Months: ${formatTurnDate(s.nextAssemblyElectionTurn)})`,
+        summary: `The Election Commission has formally notified ${s.assemblySeats} assembly constituencies in ${s.name}. Candidate nominations and campaigning are now open.`,
         category: 'Election',
         impact: 'neutral',
         stateId: s.id,
@@ -946,65 +1087,66 @@ export function advanceMonthTurn(state: GameState): GameState {
     }
   });
 
-  const lsMonthsLeft = state.nextLokSabhaTurn - nextTurn;
-  if (lsMonthsLeft === 3) {
+  const lsMonthsLeft = workingState.nextLokSabhaTurn - nextTurn;
+  if (lsMonthsLeft === ELECTION_NOTIFICATION_MONTHS) {
     newNews.push({
       id: `news-ls-alert-${nextTurn}`,
       turn: nextTurn,
       dateLabel,
-      headline: 'National Countdown: Lok Sabha General Elections (543 Seats) in 3 Months',
-      summary: 'Parties nationwide are preparing national manifestos and coalition strategies.',
+      headline: `OFFICIAL EC NOTIFICATION: Lok Sabha General Elections (543 Seats) Announced for ${formatTurnDate(workingState.nextLokSabhaTurn)}`,
+      summary: 'National 5-year parliamentary elections are officially notified 2 months ahead of polling. All 543 constituencies are now open for nominations.',
       category: 'National',
       impact: 'neutral',
     });
   }
 
   // Trigger a political event every 2 turns if fewer than 2 unresolved events
-  const unresolvedCount = state.pendingEvents.filter((e) => !e.resolved).length;
-  const nextEvents = [...state.pendingEvents];
+  const unresolvedCount = workingState.pendingEvents.filter((e) => !e.resolved).length;
+  const nextEvents = [...workingState.pendingEvents];
   if (nextTurn % 2 === 1 && unresolvedCount < 2) {
-    const targetStateId = state.player.isCMOfStateId ?? state.player.startingStateId;
+    const targetStateId = workingState.player.isCMOfStateId ?? workingState.player.startingStateId;
     const targetState = updatedStates[targetStateId];
     nextEvents.unshift(
       generateDynamicEvent(
         nextTurn,
         targetStateId,
         targetState?.name ?? 'India',
-        Boolean(state.player.isCMOfStateId),
-        state.player.isPM
+        Boolean(workingState.player.isCMOfStateId),
+        workingState.player.isPM
       )
     );
   }
 
   const natPop = calculateNationalPopularity(updatedStates);
-  const homeStateSat = updatedStates[state.player.startingStateId]?.stats.publicSatisfaction ?? 55;
+  const homeStateSat = updatedStates[workingState.player.startingStateId]?.stats.publicSatisfaction ?? 55;
 
   const updatedState: GameState = {
-    ...state,
+    ...workingState,
     turn: nextTurn,
     updatedAt: new Date().toISOString(),
     party: {
-      ...state.party,
+      ...workingState.party,
       funds: netFunds,
       nationalPopularity: natPop,
     },
     aiParties: updatedAiParties,
     states: updatedStates,
+    electionNotifications: activeNotifications,
     centralGovernment: {
-      ...state.centralGovernment,
+      ...workingState.centralGovernment,
       unionBudgetCrores: newUnionBudget,
     },
-    news: [...newNews, ...state.news].slice(0, 60),
+    news: [...newNews, ...workingState.news].slice(0, 60),
     pendingEvents: nextEvents.slice(0, 20),
     historySnapshots: [
-      ...state.historySnapshots,
+      ...workingState.historySnapshots,
       {
         turn: nextTurn,
         dateLabel,
         nationalPopularity: natPop,
         partyFunds: netFunds,
         homeStateSatisfaction: homeStateSat,
-        gdpGrowth: state.centralGovernment.gdpGrowthRate,
+        gdpGrowth: workingState.centralGovernment.gdpGrowthRate,
       },
     ].slice(-36),
   };

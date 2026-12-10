@@ -5,6 +5,7 @@ import {
   createNewGameState,
   ensureStateMLAConstituencies,
   evaluateCoalitionProposal,
+  isElectionNotified,
   simulateElection,
 } from './gameEngine';
 
@@ -173,5 +174,40 @@ describe('Bharat Politics Simulation Engine', () => {
     const nextTurnState = advanceMonthTurn(state);
     expect(nextTurnState.turn).toBe(2);
     expect(nextTurnState.historySnapshots).toHaveLength(2);
+  });
+
+  it('issues system election notifications 2 months before polling and enforces 5-year (60-month) cycles', () => {
+    let state = createNewGameState({
+      slotName: 'Calendar Test',
+      characterName: 'Ananya Verma',
+      startingStateId: 'DL',
+      background: 'Policy Technocrat',
+      difficulty: 'normal',
+      partyName: 'Civic Reform Front',
+      partyAbbreviation: 'CRF',
+      partyLogo: 'scales-justice',
+      flagPattern: 'tricolor-horizontal',
+      partyColor: '#0284C7',
+      partySecondaryColor: '#FACC15',
+      ideology: 'Development-focused',
+      partyDescription: 'Calendar test',
+      manifestoPromises: ['Education & Schools'],
+    });
+
+    // Turn 1: Puducherry (pollingTurn 3) is already 2 months away, Delhi (pollingTurn 4) is 3 months away (not yet notified)
+    expect(isElectionNotified(state, 'MLA', 'PY')).toBe(true);
+    expect(isElectionNotified(state, 'MLA', 'DL')).toBe(false);
+    expect(isElectionNotified(state, 'MP')).toBe(false);
+
+    // Advance to Turn 2 -> Delhi (pollingTurn 4) enters 2-month notification window
+    state = advanceMonthTurn(state);
+    expect(state.turn).toBe(2);
+    expect(isElectionNotified(state, 'MLA', 'DL')).toBe(true);
+    expect(state.news.some((n) => n.headline.includes('Delhi (NCT)') && n.headline.includes('2 Months'))).toBe(true);
+
+    // Advance to Turn 4 -> Puducherry (turn 3) auto-resolved & rescheduled +60 months (3 + 60 = 63)
+    state = advanceMonthTurn(state); // turn 3
+    state = advanceMonthTurn(state); // turn 4
+    expect(state.states['PY'].nextAssemblyElectionTurn).toBe(63);
   });
 });

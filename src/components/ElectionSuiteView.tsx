@@ -18,12 +18,14 @@ import {
 import { ActiveCampaign, ElectionResultSummary, GameState, LocalIssue } from '../types/game';
 import {
   applyElectionOutcome,
+  computeActiveElectionNotifications,
   ensureStateMLAConstituencies,
   evaluateCoalitionProposal,
   getDifficultyModifiers,
+  isElectionNotified,
   simulateElection,
 } from '../engine/gameEngine';
-import { validateElectionWithBackend } from '../lib/supabase';
+import { formatTurnDate, validateElectionWithBackend } from '../lib/supabase';
 import { generateFictionalName } from '../data/aiParties';
 import { CharacterAvatar } from './CharacterAvatar';
 import { ParliamentHemicycle } from './GameVisuals';
@@ -77,10 +79,30 @@ export const ElectionSuiteView: React.FC<ElectionSuiteViewProps> = ({
   const [isCountingVotes, setIsCountingVotes] = useState(false);
 
   useEffect(() => {
+    if (mode === 'MLA' && initialStateId && gameState.states[initialStateId]?.assemblySeats > 0) {
+      setSelectedStateId(initialStateId);
+    }
+  }, [mode, initialStateId]);
+
+  useEffect(() => {
     if (mode === 'MLA' && selectedStateId && !gameState.mlaConstituencies[selectedStateId]) {
       onUpdateState(ensureStateMLAConstituencies(gameState, selectedStateId));
     }
   }, [mode, selectedStateId]);
+
+  const activeNotifications = useMemo(
+    () =>
+      (gameState.electionNotifications ??
+        computeActiveElectionNotifications(gameState.turn, gameState.states, gameState.nextLokSabhaTurn)
+      ).filter((n) => n.electionType === mode),
+    [gameState.electionNotifications, gameState.turn, gameState.states, gameState.nextLokSabhaTurn, mode]
+  );
+
+  const isCurrentElectionNotified = isElectionNotified(
+    gameState,
+    mode,
+    mode === 'MLA' ? selectedStateId : undefined
+  );
 
   const diffMods = getDifficultyModifiers(gameState.player.difficulty);
   const rallyCost = Math.round(12 * diffMods.campaignCostMultiplier);
@@ -131,6 +153,12 @@ export const ElectionSuiteView: React.FC<ElectionSuiteViewProps> = ({
   };
 
   const handleLaunchCampaign = () => {
+    if (!isCurrentElectionNotified) {
+      setStatusMessage(
+        'Elections can only be contested once the Election Commission issues the 2-month pre-poll notification.'
+      );
+      return;
+    }
     if (mode === 'MLA' && !hasOfficeInState) {
       setStatusMessage('Open a State Party Office in this state first (from Party or India Map tab).');
       return;
@@ -460,11 +488,15 @@ export const ElectionSuiteView: React.FC<ElectionSuiteViewProps> = ({
               onChange={(e) => setSelectedStateId(e.target.value)}
               className="px-3.5 py-2 rounded-xl bg-navy-950 border border-slate-700 text-sm text-slate-100"
             >
-              {legislativeStates.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name} ({s.assemblySeats} seats) {gameState.party.stateOffices.includes(s.id) ? '✓' : '(No Office)'}
-                </option>
-              ))}
+              {legislativeStates.map((s) => {
+                const isNotified = activeNotifications.some((n) => n.stateId === s.id);
+                return (
+                  <option key={s.id} value={s.id}>
+                    {isNotified ? '🟢 [OPEN] ' : ''}
+                    {s.name} ({s.assemblySeats} seats) {gameState.party.stateOffices.includes(s.id) ? '✓' : '(No Office)'}
+                  </option>
+                );
+              })}
             </select>
           </div>
         )}
@@ -737,27 +769,81 @@ export const ElectionSuiteView: React.FC<ElectionSuiteViewProps> = ({
 
       {/* Active Campaign Control Room OR Start New Campaign */}
       {!activeCampaign ? (
-        <div className="glass-panel rounded-2xl p-6 flex flex-wrap items-center justify-between gap-4">
-          <div className="space-y-1">
-            <h3 className="font-display text-xl font-bold text-gold-300">
-              {mode === 'MLA'
-                ? `${targetState?.name} (${targetState?.assemblySeats} Assembly Constituencies)`
-                : 'National Parliamentary Campaign (543 Lok Sabha Seats)'}
-            </h3>
-            <p className="text-xs text-slate-400">
-              {mode === 'MLA'
-                ? `Majority mark: ${Math.floor((targetState?.assemblySeats ?? 0) / 2) + 1} seats • Your support: ${targetState?.playerPopularity}% • Scheduled Turn: ${targetState?.nextAssemblyElectionTurn}`
-                : `Majority mark: 272 seats • National Popularity: ${gameState.party.nationalPopularity}% • Scheduled Turn: ${gameState.nextLokSabhaTurn}`}
-            </p>
+        <div className="glass-panel rounded-2xl p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2">
+                <span
+                  className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold uppercase ${
+                    isCurrentElectionNotified
+                      ? 'bg-emerald-500/20 border border-emerald-500/40 text-emerald-300'
+                      : 'bg-navy-950 border border-slate-700 text-slate-400'
+                  }`}
+                >
+                  {isCurrentElectionNotified ? 'EC Notification Active (Polls Open)' : 'Awaiting 2-Month EC Notification'}
+                </span>
+              </div>
+              <h3 className="font-display text-xl font-bold text-gold-300">
+                {mode === 'MLA'
+                  ? `${targetState?.name} (${targetState?.assemblySeats} Assembly Constituencies)`
+                  : 'National Parliamentary Campaign (543 Lok Sabha Seats)'}
+              </h3>
+              {(() => {
+                const scheduledTurn =
+                  mode === 'MLA' ? targetState?.nextAssemblyElectionTurn ?? gameState.turn + 60 : gameState.nextLokSabhaTurn;
+                const notifyTurn = Math.max(1, scheduledTurn - 2);
+                const monthsToPoll = Math.max(0, scheduledTurn - gameState.turn);
+                const monthsToNotify = Math.max(0, notifyTurn - gameState.turn);
+                return (
+                  <p className="text-xs text-slate-400">
+                    {mode === 'MLA'
+                      ? `Majority: ${Math.floor((targetState?.assemblySeats ?? 0) / 2) + 1} seats • Support: ${targetState?.playerPopularity}%`
+                      : `Majority: 272 seats • National Popularity: ${gameState.party.nationalPopularity}%`}
+                    {' • '}
+                    Polling: <strong className="text-gold-300">{formatTurnDate(scheduledTurn)}</strong> ({monthsToPoll} mo)
+                    {!isCurrentElectionNotified && (
+                      <>
+                        {' • '}Notification opens: <strong className="text-saffron-400">{formatTurnDate(notifyTurn)}</strong> (in {monthsToNotify} mo)
+                      </>
+                    )}
+                  </p>
+                );
+              })()}
+            </div>
+
+            {isCurrentElectionNotified ? (
+              <button
+                onClick={handleLaunchCampaign}
+                className="px-6 py-3 rounded-xl bg-gradient-to-r from-emerald-500 to-green-600 hover:from-emerald-400 hover:to-green-500 text-white font-bold text-sm flex items-center gap-2 shadow-lg"
+              >
+                <Play className="w-4 h-4 fill-current" />
+                Launch {mode === 'MLA' ? 'Assembly' : 'Lok Sabha'} Election Campaign
+              </button>
+            ) : (
+              <div className="px-4 py-2.5 rounded-xl bg-navy-950/80 border border-slate-700 text-xs text-slate-300">
+                5-Year Statutory Cycle • Advance months until EC notification opens
+              </div>
+            )}
           </div>
 
-          <button
-            onClick={handleLaunchCampaign}
-            className="px-6 py-3 rounded-xl bg-gradient-to-r from-saffron-500 to-gold-500 hover:from-saffron-400 hover:to-gold-400 text-navy-950 font-bold text-sm flex items-center gap-2 shadow-lg"
-          >
-            <Play className="w-4 h-4 fill-current" />
-            Launch {mode === 'MLA' ? 'Assembly' : 'Lok Sabha'} Election Campaign
-          </button>
+          {mode === 'MLA' && activeNotifications.length > 0 && (
+            <div className="pt-3 border-t border-slate-800/80 flex flex-wrap items-center gap-2 text-xs">
+              <span className="text-emerald-300 font-semibold">Currently Notified States:</span>
+              {activeNotifications.map((n) => (
+                <button
+                  key={n.id}
+                  onClick={() => n.stateId && setSelectedStateId(n.stateId)}
+                  className={`px-3 py-1 rounded-lg border transition ${
+                    n.stateId === selectedStateId
+                      ? 'bg-emerald-500/25 border-emerald-400 text-emerald-200 font-bold'
+                      : 'bg-navy-950 border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/10'
+                  }`}
+                >
+                  {n.title.replace(' Assembly Elections', '')} ({formatTurnDate(n.pollingTurn)})
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       ) : (
         <div className="space-y-5">
